@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ส่ง Reflection</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>ส่ง Reflection <span id="sessionLabel" class="session-pill">workshop-01</span></h1>
+    </div>
+  </header>
+
+  <main class="submit-wrap">
+    <form id="submitForm" class="submit-card">
+      <label>
+        <div style="font-weight:700; margin-bottom:6px;">ชื่อ (ไม่บังคับ)</div>
+        <input id="authorInput" class="nb-input" type="text" maxlength="60" placeholder="เว้นว่างได้ค่ะ" style="width:100%; cursor:text;" />
+      </label>
+
+      <label>
+        <div style="font-weight:700; margin-bottom:6px;">ข้อความ Reflection *</div>
+        <textarea id="messageInput" class="nb-textarea" rows="5" required maxlength="1000" placeholder="วันนี้ได้เรียนรู้อะไร หรืออยากสะท้อนอะไร..." style="width:100%; cursor:text; resize:vertical;"></textarea>
+      </label>
+
+      <div>
+        <div style="font-weight:700; margin-bottom:8px;">เลือกสีการ์ด</div>
+        <div id="colorChoices" class="color-choices"></div>
+      </div>
+
+      <button id="submitBtn" type="submit" class="nb-btn nb-btn--lime" style="justify-content:center;">ส่งขึ้นบอร์ด</button>
+      <div id="feedback" style="font-weight:600; min-height:24px;"></div>
+    </form>
+  </main>
+
+  <script type="module">
+    import { CARD_COLORS, getSessionId, postAction } from './app.js';
+
+    const sessionId = getSessionId();
+    document.getElementById('sessionLabel').textContent = sessionId;
+
+    let selectedColor = CARD_COLORS[0];
+    const colorChoices = document.getElementById('colorChoices');
+
+    CARD_COLORS.forEach((hex, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `color-chip ${idx === 0 ? 'is-selected' : ''}`;
+      btn.style.background = hex;
+      btn.setAttribute('aria-label', `เลือกสี ${hex}`);
+      btn.addEventListener('click', () => {
+        selectedColor = hex;
+        document.querySelectorAll('.color-chip').forEach((el) => el.classList.remove('is-selected'));
+        btn.classList.add('is-selected');
+      });
+      colorChoices.appendChild(btn);
+    });
+
+    const form = document.getElementById('submitForm');
+    const submitBtn = document.getElementById('submitBtn');
+    const feedback = document.getElementById('feedback');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const author = document.getElementById('authorInput').value.trim();
+      const message = document.getElementById('messageInput').value.trim();
+      if (!message) return;
+
+      submitBtn.disabled = true;
+      feedback.textContent = 'กำลังส่ง...';
+
+      try {
+        await postAction({
+          action: 'create',
+          session_id: sessionId,
+          author,
+          message,
+          color: selectedColor,
+        });
+        document.getElementById('messageInput').value = '';
+        feedback.textContent = 'ส่งเรียบร้อยแล้วค่ะ ขอบคุณสำหรับ reflection นะคะ';
+      } catch {
+        feedback.textContent = 'ส่งไม่สำเร็จ ลองกดใหม่อีกครั้งนะคะ';
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

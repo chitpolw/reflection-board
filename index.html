@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reflection Board — Neubrutalism</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>
+        Reflection Board
+        <span id="sessionLabel" class="session-pill">workshop-01</span>
+      </h1>
+    </div>
+
+    <div class="controls">
+      <div class="audio-bar" role="region" aria-label="ควบคุมเพลงคลอ">
+        <button id="audioToggle" type="button" class="nb-btn nb-btn--sky">▶ เล่น relax.mp3</button>
+        <input id="audioVolume" type="range" min="0" max="1" step="0.05" value="0.35" aria-label="ระดับเสียง" />
+        <audio id="bgMusic" src="./assets/relax.mp3" loop preload="metadata"></audio>
+      </div>
+
+      <button id="recallBtn" type="button" class="nb-btn nb-btn--lime">Recall All Messages</button>
+      <button id="archiveBtn" type="button" class="nb-btn nb-btn--pink">Archive Session</button>
+      <a id="submitLink" class="nb-btn nb-btn--yellow" href="./submit.html" target="_blank" rel="noopener">เปิดหน้าส่งข้อความ</a>
+    </div>
+  </header>
+
+  <div class="status-strip">
+    <span id="countInfo">กำลังแสดง 0 ข้อความ | ซ่อนอยู่ 0 ข้อความ</span>
+    <span id="syncStatus">กำลังเชื่อมต่อ...</span>
+  </div>
+
+  <main id="boardGrid" class="board-grid" aria-live="polite"></main>
+
+  <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalAuthor">
+    <div id="modalBox" class="modal-box">
+      <div id="modalAuthor" style="font-weight:700; margin-bottom:10px;"></div>
+      <p id="modalText" class="modal-box__text"></p>
+      <div class="modal-box__footer">
+        <button id="modalHideBtn" type="button" class="nb-btn">ซ่อนข้อความนี้ (Reviewed)</button>
+        <button id="modalCloseBtn" type="button" class="nb-btn nb-btn--yellow">ปิดหน้าต่าง</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      getSessionId,
+      fetchBoardItems,
+      postAction,
+      saveCache,
+      loadCache,
+      setupAudioController,
+    } from './app.js';
+
+    const sessionId = getSessionId();
+    document.getElementById('sessionLabel').textContent = sessionId;
+    document.getElementById('submitLink').href = `./submit.html?session=${encodeURIComponent(sessionId)}`;
+
+    setupAudioController({
+      toggleBtn: document.getElementById('audioToggle'),
+      volumeInput: document.getElementById('audioVolume'),
+      audioEl: document.getElementById('bgMusic'),
+    });
+
+    const boardGrid = document.getElementById('boardGrid');
+    const countInfo = document.getElementById('countInfo');
+    const syncStatus = document.getElementById('syncStatus');
+    const modalBackdrop = document.getElementById('modalBackdrop');
+    const modalBox = document.getElementById('modalBox');
+    const modalAuthor = document.getElementById('modalAuthor');
+    const modalText = document.getElementById('modalText');
+    const modalHideBtn = document.getElementById('modalHideBtn');
+    const modalCloseBtn = document.getElementById('modalCloseBtn');
+
+    let allItems = loadCache(sessionId) || [];
+    let currentModalItem = null;
+    let isBusy = false;
+
+    function openModal(item) {
+      currentModalItem = item;
+      modalBox.style.background = item.color || '#FFE66D';
+      modalAuthor.textContent = item.author ? `จาก: ${item.author}` : 'ไม่ระบุชื่อ';
+      modalText.textContent = item.message || '';
+      modalBackdrop.classList.add('is-open');
+    }
+
+    function closeModal() {
+      currentModalItem = null;
+      modalBackdrop.classList.remove('is-open');
+    }
+
+    async function hideCard(item) {
+      if (!item || isBusy) return;
+      isBusy = true;
+      // อัปเดตในจอทันทีเพื่อกันกดซ้ำ
+      allItems = allItems.map((row) =>
+        row.id === item.id ? { ...row, status: 'reviewed' } : row
+      );
+      saveCache(sessionId, allItems);
+      renderBoard();
+      closeModal();
+
+      try {
+        await postAction({ action: 'review', id: item.id, session_id: sessionId });
+        await syncBoard(true);
+      } catch {
+        syncStatus.textContent = 'ซ่อนในจอแล้ว แต่ส่งสถานะไป Sheets ไม่สำเร็จ (จะลองซิงก์ต่อ)';
+      } finally {
+        isBusy = false;
+      }
+    }
+
+    function renderBoard() {
+      const activeItems = allItems.filter((i) => i.status === 'active');
+      const reviewedItems = allItems.filter((i) => i.status === 'reviewed');
+
+      countInfo.textContent = `กำลังแสดง ${activeItems.length} ข้อความ | ซ่อนอยู่ (Recall ได้) ${reviewedItems.length} ข้อความ`;
+      boardGrid.innerHTML = '';
+
+      if (activeItems.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = reviewedItems.length > 0
+          ? 'ซ่อนข้อความครบแล้ว กด "Recall All Messages" เพื่อเรียกกลับมาทั้งหมดได้ค่ะ'
+          : 'ยังไม่มีข้อความ reflection ในรอบนี้ รอผู้เข้าอบรมส่งเข้ามา...';
+        boardGrid.appendChild(empty);
+        return;
+      }
+
+      activeItems.forEach((item, index) => {
+        const card = document.createElement('article');
+        card.className = 'card';
+        card.tabIndex = 0;
+        card.style.background = item.color || '#FFE66D';
+        card.style.animationDelay = `${-((index * 1.15) % 6.5)}s`;
+        card.style.animationDuration = `${5.8 + (index % 4) * 0.9}s`;
+
+        const p = document.createElement('p');
+        p.className = 'card__message';
+        p.textContent = item.message || '';
+
+        const meta = document.createElement('div');
+        meta.className = 'card__meta';
+
+        const author = document.createElement('span');
+        author.className = 'card__author';
+        author.textContent = item.author ? item.author : 'ไม่ระบุชื่อ';
+
+        const hideBtn = document.createElement('button');
+        hideBtn.type = 'button';
+        hideBtn.className = 'card__hide-btn';
+        hideBtn.textContent = 'ซ่อน';
+        hideBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          hideCard(item);
+        });
+
+        meta.append(author, hideBtn);
+        card.append(p, meta);
+
+        card.addEventListener('click', () => openModal(item));
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openModal(item);
+          }
+        });
+
+        boardGrid.appendChild(card);
+      });
+    }
+
+    async function syncBoard(silent = false) {
+      try {
+        const items = await fetchBoardItems(sessionId);
+        allItems = items;
+        saveCache(sessionId, items);
+        renderBoard();
+        const t = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        syncStatus.textContent = `ซิงก์ล่าสุด ${t}`;
+      } catch {
+        if (!silent) renderBoard();
+        syncStatus.textContent = 'เน็ตสะดุด — ใช้ข้อมูลสำรองชั่วคราว';
+      }
+    }
+
+    document.getElementById('recallBtn').addEventListener('click', async () => {
+      if (isBusy) return;
+      isBusy = true;
+      syncStatus.textContent = 'กำลังเรียกข้อความที่ซ่อนกลับมา...';
+      try {
+        await postAction({ action: 'recall_all', session_id: sessionId });
+        await syncBoard(true);
+      } catch {
+        syncStatus.textContent = 'Recall ไม่สำเร็จ ลองกดอีกครั้งค่ะ';
+      } finally {
+        isBusy = false;
+      }
+    });
+
+    document.getElementById('archiveBtn').addEventListener('click', async () => {
+      const ok = window.confirm('ยืนยันจบกิจกรรมและ Archive ข้อความทั้งหมดในรอบนี้ไหมคะ? หลัง Archive จะ Recall กลับมาไม่ได้อีก');
+      if (!ok || isBusy) return;
+      isBusy = true;
+      syncStatus.textContent = 'กำลัง Archive...';
+      try {
+        await postAction({ action: 'archive_all', session_id: sessionId });
+        await syncBoard(true);
+      } catch {
+        syncStatus.textContent = 'Archive ไม่สำเร็จ ลองกดอีกครั้งค่ะ';
+      } finally {
+        isBusy = false;
+      }
+    });
+
+    modalHideBtn.addEventListener('click', () => hideCard(currentModalItem));
+    modalCloseBtn.addEventListener('click', closeModal);
+    modalBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalBackdrop) closeModal();
+    });
+
+    renderBoard();
+    syncBoard();
+    window.setInterval(() => syncBoard(true), 4000);
+  </script>
+</body>
+</html>
